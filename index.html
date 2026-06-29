@@ -1,0 +1,838 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LA MARISQUETA WEB</title>
+
+    <!-- EmailJS -->
+    <script src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js"></script>
+
+    <!-- Firebase -->
+    <script type="module">
+      import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.0/firebase-app.js";
+      import {
+        getFirestore,
+        collection,
+        addDoc,
+        serverTimestamp,
+      } from "https://www.gstatic.com/firebasejs/10.7.0/firebase-firestore.js";
+
+      // ─────────────────────────────────────────
+      //  CONFIGURACIÓN — reemplazá estos valores
+      // ─────────────────────────────────────────
+      const EMAILJS_PUBLIC_KEY = "4RD7482WmLm_9oB1j"; //public key
+      const EMAILJS_SERVICE_ID = "service_71h5aof"; //service id
+      const EMAILJS_TEMPLATE_ID = "template_j9z1x2t"; //template id
+
+      const FIREBASE_CONFIG = {
+        apiKey: "TU_FIREBASE_API_KEY",
+        authDomain: "tu-proyecto.firebaseapp.com",
+        projectId: "tu-proyecto-id",
+      };
+
+      // Número WhatsApp del dueño (sin + ni espacios, con código de país)
+      const WHATSAPP_NUMERO = "1121726118";
+
+      // Nombre del negocio (aparece en emails y mensajes)
+      const NOMBRE_NEGOCIO = "La Marisqueta";
+      // ─────────────────────────────────────────
+
+      // Inicializar servicios
+      emailjs.init(EMAILJS_PUBLIC_KEY);
+      const app = initializeApp(FIREBASE_CONFIG);
+      const db = getFirestore(app);
+
+      // Productos del negocio — editá esta lista
+      const PRODUCTOS = [
+        { id: 1, nombre: "Filet Merluza Despinado x kg", precio: 9000 },
+        { id: 2, nombre: "Mix Mariscos x kg", precio: 12000 },
+        { id: 3, nombre: "Vieiras x kg", precio: 6000 },
+        { id: 4, nombre: "Cholgas x kg", precio: 6500 },
+        { id: 5, nombre: "Calamar entero x kg", precio: 5500 },
+        { id: 6, nombre: "Calamar cortado para rabas x kg", precio: 8500 },
+        { id: 7, nombre: "Kilo Mariscos mixto  x kg", precio: 2800 },
+        { id: 8, nombre: "Langostinos x kg", precio: 3000 },
+        { id: 9, nombre: "Gambas Desvenadass", precio: 1100 },
+        { id: 10, nombre: "Salmon entero x kg", precio: 10000 },
+        { id: 11, nombre: "Mejillones  x kg", precio: 5500 },
+        { id: 12, nombre: "Atun x kg", precio: 8500 },
+      ];
+
+      // Estado del carrito
+      let carrito = {};
+
+      // ─────────────────────────────────────────
+      //  RENDERIZAR PRODUCTOS
+      // ─────────────────────────────────────────
+      function renderProductos() {
+        const grid = document.getElementById("productos-grid");
+        grid.innerHTML = PRODUCTOS.map(
+          (p) => `
+        <div class="producto-card" id="card-${p.id}">
+          <div class="producto-nombre">${p.nombre}</div>
+          <div class="producto-precio">$${p.precio.toLocaleString("es-AR")}</div>
+          <div class="cantidad-control">
+            <button class="btn-cant" onclick="cambiarCantidad(${p.id}, -1)">−</button>
+            <span class="cant-valor" id="cant-${p.id}">0</span>
+            <button class="btn-cant" onclick="cambiarCantidad(${p.id}, +1)">+</button>
+          </div>
+        </div>
+      `,
+        ).join("");
+      }
+
+      // ─────────────────────────────────────────
+      //  MANEJO DEL CARRITO
+      // ─────────────────────────────────────────
+      window.cambiarCantidad = function (id, delta) {
+        const actual = carrito[id] || 0;
+        const nueva = Math.max(0, actual + delta);
+        if (nueva === 0) {
+          delete carrito[id];
+        } else {
+          carrito[id] = nueva;
+        }
+        document.getElementById(`cant-${id}`).textContent = nueva;
+        document
+          .getElementById(`card-${id}`)
+          .classList.toggle("en-carrito", nueva > 0);
+        actualizarResumen();
+      };
+
+      function actualizarResumen() {
+        const items = Object.entries(carrito);
+        const resumenEl = document.getElementById("resumen-lista");
+        const totalEl = document.getElementById("total-valor");
+        const btnEl = document.getElementById("btn-confirmar");
+
+        if (items.length === 0) {
+          resumenEl.innerHTML = `<p class="carrito-vacio">Todavía no agregaste productos</p>`;
+          totalEl.textContent = "$0";
+          btnEl.disabled = true;
+          return;
+        }
+
+        let total = 0;
+        resumenEl.innerHTML = items
+          .map(([id, cant]) => {
+            const p = PRODUCTOS.find((x) => x.id === parseInt(id));
+            const subtal = p.precio * cant;
+            total += subtal;
+            return `
+          <div class="resumen-item">
+            <span>${p.nombre} × ${cant}</span>
+            <span>$${subtal.toLocaleString("es-AR")}</span>
+          </div>`;
+          })
+          .join("");
+
+        totalEl.textContent = `$${total.toLocaleString("es-AR")}`;
+        btnEl.disabled = false;
+      }
+
+      // ─────────────────────────────────────────
+      //  CONFIRMAR PEDIDO
+      // ─────────────────────────────────────────
+      window.confirmarPedido = async function () {
+        const nombre = document.getElementById("inp-nombre").value.trim();
+        const telRaw = document.getElementById("inp-telefono").value.trim();
+        const direccion = document.getElementById("inp-direccion").value.trim();
+        const horario = document.getElementById("inp-horario").value;
+        const pago = document.querySelector('input[name="pago"]:checked').value;
+        const nota = document.getElementById("inp-nota").value.trim();
+
+        // Validar teléfono: solo dígitos, entre 10 y 11 caracteres (característica + número)
+        const telLimpio = telRaw.replace(/\s/g, "");
+        const telValido = /^\d{10,11}$/.test(telLimpio);
+
+        if (!nombre) {
+          mostrarError("Por favor ingresá tu nombre.");
+          return;
+        }
+        if (!telValido) {
+          document.getElementById("tel-error").style.display = "block";
+          mostrarError(
+            "El teléfono debe tener característica + número (10 u 11 dígitos).",
+          );
+          return;
+        } else {
+          document.getElementById("tel-error").style.display = "none";
+        }
+        if (!direccion) {
+          mostrarError("Por favor ingresá tu dirección.");
+          return;
+        }
+        if (!horario) {
+          mostrarError("Por favor elegí un horario de entrega.");
+          return;
+        }
+        if (Object.keys(carrito).length === 0) {
+          mostrarError("Agregá al menos un producto al pedido.");
+          return;
+        }
+
+        const telefono = telLimpio;
+
+        const btn = document.getElementById("btn-confirmar");
+        btn.disabled = true;
+        btn.textContent = "Enviando…";
+
+        // Armar datos del pedido
+        const items = Object.entries(carrito).map(([id, cant]) => {
+          const p = PRODUCTOS.find((x) => x.id === parseInt(id));
+          return { nombre: p.nombre, cantidad: cant, precio: p.precio };
+        });
+        const total = items.reduce((s, i) => s + i.precio * i.cantidad, 0);
+        const ahora = new Date().toLocaleString("es-AR", {
+          timeZone: "America/Argentina/Buenos_Aires",
+          dateStyle: "short",
+          timeStyle: "short",
+        });
+        const detalle = items
+          .map(
+            (i) =>
+              `• ${i.nombre} x${i.cantidad} — $${(i.precio * i.cantidad).toLocaleString("es-AR")}`,
+          )
+          .join("\n");
+
+        const pedidoData = {
+          negocio: NOMBRE_NEGOCIO,
+          cliente: nombre,
+          telefono,
+          direccion,
+          horario,
+          pago,
+          productos: items,
+          total,
+          nota: nota || "Sin notas",
+          estado: "pendiente",
+          hora: ahora,
+        };
+
+        let errores = [];
+
+        // 1) Guardar en Firebase (desactivado hasta configurar las claves)
+        try {
+          if (FIREBASE_CONFIG.apiKey !== "TU_FIREBASE_API_KEY") {
+            const docRef = await addDoc(collection(db, "pedidos"), {
+              ...pedidoData,
+              timestamp: serverTimestamp(),
+            });
+            pedidoData.id = docRef.id;
+          }
+        } catch (e) {
+          errores.push("Firebase");
+          console.warn("Firebase error:", e);
+        }
+
+        // 2) Enviar email con EmailJS
+        try {
+          await emailjs.send(EMAILJS_SERVICE_ID, EMAILJS_TEMPLATE_ID, {
+            nombre_negocio: NOMBRE_NEGOCIO,
+            nombre_cliente: nombre,
+            telefono,
+            direccion,
+            horario,
+            pago,
+            hora: ahora,
+            detalle_productos: detalle,
+            total: `$${total.toLocaleString("es-AR")}`,
+            nota_cliente: nota || "Sin notas",
+            pedido_id: pedidoData.id || "—",
+          });
+        } catch (e) {
+          errores.push("Email");
+          console.warn("EmailJS error:", e);
+        }
+
+        // 3) Abrir WhatsApp con el pedido pre-escrito
+        const mensajeWA = encodeURIComponent(
+          `🛒 *Nuevo pedido — ${NOMBRE_NEGOCIO}*\n\n` +
+            `👤 Cliente: ${nombre}\n` +
+            `📞 Teléfono: +54${telefono}\n` +
+            `📍 Dirección: ${direccion}\n` +
+            `🕐 Horario: ${horario}\n` +
+            `💳 Pago: ${pago}\n\n` +
+            `*Productos:*\n${detalle}\n\n` +
+            `*Total: $${total.toLocaleString("es-AR")}*\n\n` +
+            (nota ? `📝 Nota: ${nota}` : ""),
+        );
+        window.open(
+          `https://wa.me/${WHATSAPP_NUMERO}?text=${mensajeWA}`,
+          "_blank",
+        );
+
+        // Mostrar confirmación
+        mostrarConfirmacion(nombre, pedidoData.id, errores);
+
+        btn.textContent = "Pedido enviado";
+      };
+
+      // ─────────────────────────────────────────
+      //  UI: CONFIRMACIÓN Y ERRORES
+      // ─────────────────────────────────────────
+      function mostrarConfirmacion(nombre, id, errores) {
+        document.getElementById("pantalla-pedido").style.display = "none";
+        document.getElementById("pantalla-confirm").style.display = "block";
+        document.getElementById("confirm-nombre").textContent = nombre;
+        document.getElementById("confirm-id").textContent = id
+          ? `#${id.slice(-6).toUpperCase()}`
+          : "";
+        if (errores.length > 0) {
+          document.getElementById("confirm-advertencia").textContent =
+            `Nota: no se pudo conectar con ${errores.join(" ni ")}. El pedido fue enviado por WhatsApp igual.`;
+          document.getElementById("confirm-advertencia").style.display =
+            "block";
+        }
+      }
+
+      function mostrarError(msg) {
+        const el = document.getElementById("mensaje-error");
+        el.textContent = msg;
+        el.style.display = "block";
+        setTimeout(() => {
+          el.style.display = "none";
+        }, 4000);
+      }
+
+      window.nuevoPedido = function () {
+        carrito = {};
+        document.getElementById("inp-nombre").value = "";
+        document.getElementById("inp-telefono").value = "";
+        document.getElementById("inp-direccion").value = "";
+        document.getElementById("inp-horario").value = "";
+        document.getElementById("inp-nota").value = "";
+        document.getElementById("tel-error").style.display = "none";
+        document.querySelector('input[name="pago"][value="Efectivo"]').checked =
+          true;
+        document.getElementById("btn-confirmar").disabled = true;
+        document.getElementById("btn-confirmar").textContent =
+          "Confirmar pedido";
+        document.getElementById("confirm-advertencia").style.display = "none";
+        PRODUCTOS.forEach((p) => {
+          const el = document.getElementById(`cant-${p.id}`);
+          if (el) el.textContent = "0";
+          const card = document.getElementById(`card-${p.id}`);
+          if (card) card.classList.remove("en-carrito");
+        });
+        actualizarResumen();
+        document.getElementById("pantalla-confirm").style.display = "none";
+        document.getElementById("pantalla-pedido").style.display = "block";
+      };
+
+      // ─────────────────────────────────────────
+      //  FORMATEO DE TELÉFONO
+      // ─────────────────────────────────────────
+      window.formatearTelefono = function (input) {
+        // Solo dígitos, máximo 11
+        let val = input.value.replace(/\D/g, "").slice(0, 11);
+        // Formato visual: XX XXXX XXXX
+        if (val.length > 6) {
+          val = val.slice(0, 2) + " " + val.slice(2, 6) + " " + val.slice(6);
+        } else if (val.length > 2) {
+          val = val.slice(0, 2) + " " + val.slice(2);
+        }
+        input.value = val;
+        // Ocultar error mientras escribe
+        document.getElementById("tel-error").style.display = "none";
+      };
+
+      // Iniciar
+      renderProductos();
+      actualizarResumen();
+    </script>
+
+    <style>
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      body {
+        font-family:
+          system-ui,
+          -apple-system,
+          sans-serif;
+        background: #f5f5f0;
+        color: #1a1a1a;
+        min-height: 100vh;
+      }
+
+      /* Header */
+      header {
+        background: #1a1a1a;
+        color: #fff;
+        padding: 1.25rem 1.5rem;
+        text-align: center;
+      }
+      header h1 {
+        font-size: 1.4rem;
+        font-weight: 600;
+      }
+      header p {
+        font-size: 0.85rem;
+        opacity: 0.6;
+        margin-top: 4px;
+      }
+
+      /* Layout principal */
+      .layout {
+        max-width: 900px;
+        margin: 0 auto;
+        padding: 1.5rem 1rem;
+        display: grid;
+        grid-template-columns: 1fr 340px;
+        gap: 1.5rem;
+        align-items: start;
+      }
+      @media (max-width: 680px) {
+        .layout {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      /* Sección */
+      .seccion-titulo {
+        font-size: 0.75rem;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: #888;
+        margin-bottom: 0.75rem;
+      }
+
+      /* Grilla de productos */
+      #productos-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+        gap: 0.75rem;
+        margin-bottom: 1.5rem;
+      }
+
+      .producto-card {
+        background: #fff;
+        border: 1.5px solid #e8e8e4;
+        border-radius: 12px;
+        padding: 1rem;
+        transition:
+          border-color 0.15s,
+          box-shadow 0.15s;
+      }
+      .producto-card.en-carrito {
+        border-color: #1a1a1a;
+      }
+      .producto-nombre {
+        font-size: 0.9rem;
+        font-weight: 500;
+        margin-bottom: 4px;
+        line-height: 1.3;
+      }
+      .producto-precio {
+        font-size: 0.85rem;
+        color: #666;
+        margin-bottom: 0.75rem;
+      }
+      .cantidad-control {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .btn-cant {
+        width: 28px;
+        height: 28px;
+        border: 1.5px solid #ddd;
+        border-radius: 50%;
+        background: transparent;
+        font-size: 1.1rem;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        transition: background 0.1s;
+        line-height: 1;
+      }
+      .btn-cant:hover {
+        background: #f0f0ec;
+      }
+      .cant-valor {
+        font-size: 0.95rem;
+        font-weight: 600;
+        min-width: 16px;
+        text-align: center;
+      }
+
+      /* Panel lateral (carrito + formulario) */
+      .panel-lateral {
+        position: sticky;
+        top: 1rem;
+      }
+      .card {
+        background: #fff;
+        border: 1.5px solid #e8e8e4;
+        border-radius: 14px;
+        padding: 1.25rem;
+        margin-bottom: 1rem;
+      }
+
+      /* Resumen */
+      .resumen-item {
+        display: flex;
+        justify-content: space-between;
+        font-size: 0.875rem;
+        padding: 5px 0;
+        border-bottom: 0.5px solid #f0f0ec;
+      }
+      .resumen-item:last-child {
+        border-bottom: none;
+      }
+      .carrito-vacio {
+        font-size: 0.85rem;
+        color: #aaa;
+        text-align: center;
+        padding: 1rem 0;
+      }
+      .total-fila {
+        display: flex;
+        justify-content: space-between;
+        font-weight: 600;
+        font-size: 1rem;
+        margin-top: 0.75rem;
+        padding-top: 0.75rem;
+        border-top: 1.5px solid #e8e8e4;
+      }
+
+      /* Formulario */
+      .campo {
+        margin-bottom: 0.75rem;
+      }
+      .campo label {
+        display: block;
+        font-size: 0.75rem;
+        font-weight: 600;
+        color: #666;
+        margin-bottom: 4px;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+      }
+      .campo input,
+      .campo textarea {
+        width: 100%;
+        padding: 9px 12px;
+        border: 1.5px solid #e0e0dc;
+        border-radius: 8px;
+        font-size: 0.9rem;
+        font-family: inherit;
+        background: #fafaf8;
+        transition: border-color 0.15s;
+        outline: none;
+      }
+      .campo input:focus,
+      .campo textarea:focus {
+        border-color: #1a1a1a;
+        background: #fff;
+      }
+      .campo textarea {
+        resize: vertical;
+        min-height: 70px;
+      }
+
+      .campo select {
+        width: 100%;
+        padding: 9px 12px;
+        border: 1.5px solid #e0e0dc;
+        border-radius: 8px;
+        font-size: 0.9rem;
+        font-family: inherit;
+        background: #fafaf8;
+        color: #1a1a1a;
+        cursor: pointer;
+        outline: none;
+        appearance: none;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%23888' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+        background-repeat: no-repeat;
+        background-position: right 12px center;
+      }
+      .campo select:focus {
+        border-color: #1a1a1a;
+        background-color: #fff;
+      }
+
+      .opcion-pago {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 8px 14px;
+        border: 1.5px solid #e0e0dc;
+        border-radius: 8px;
+        cursor: pointer;
+        font-size: 0.9rem;
+        transition:
+          border-color 0.15s,
+          background 0.15s;
+        flex: 1;
+        justify-content: center;
+      }
+      .opcion-pago:has(input:checked) {
+        border-color: #1a1a1a;
+        background: #f0f0ec;
+        font-weight: 500;
+      }
+      .opcion-pago input[type="radio"] {
+        display: none;
+      }
+
+      /* Botón confirmar */
+      #btn-confirmar {
+        width: 100%;
+        padding: 13px;
+        background: #1a1a1a;
+        color: #fff;
+        border: none;
+        border-radius: 10px;
+        font-size: 0.95rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition: opacity 0.15s;
+        margin-top: 0.5rem;
+      }
+      #btn-confirmar:hover:not(:disabled) {
+        opacity: 0.85;
+      }
+      #btn-confirmar:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+
+      /* Nota de envío */
+      .nota-envio {
+        font-size: 0.75rem;
+        color: #999;
+        text-align: center;
+        margin-top: 0.6rem;
+        line-height: 1.4;
+      }
+
+      /* Error */
+      #mensaje-error {
+        display: none;
+        background: #fff2f2;
+        border: 1px solid #ffcdd2;
+        border-radius: 8px;
+        padding: 10px 14px;
+        font-size: 0.85rem;
+        color: #c0392b;
+        margin-bottom: 0.75rem;
+      }
+
+      /* Pantalla de confirmación */
+      #pantalla-confirm {
+        display: none;
+      }
+      .confirm-box {
+        max-width: 480px;
+        margin: 4rem auto;
+        background: #fff;
+        border: 1.5px solid #e8e8e4;
+        border-radius: 16px;
+        padding: 2.5rem 2rem;
+        text-align: center;
+      }
+      .confirm-icono {
+        width: 60px;
+        height: 60px;
+        background: #e8f5e9;
+        border-radius: 50%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 1.8rem;
+        margin: 0 auto 1.25rem;
+      }
+      .confirm-box h2 {
+        font-size: 1.3rem;
+        margin-bottom: 0.5rem;
+      }
+      .confirm-box p {
+        color: #666;
+        font-size: 0.9rem;
+        margin-bottom: 0.4rem;
+        line-height: 1.5;
+      }
+      .confirm-id {
+        font-size: 0.8rem;
+        color: #aaa;
+        margin-top: 0.25rem;
+      }
+      #confirm-advertencia {
+        display: none;
+        background: #fffbe6;
+        border: 1px solid #ffe082;
+        border-radius: 8px;
+        padding: 10px 14px;
+        font-size: 0.82rem;
+        color: #7a5c00;
+        margin: 1rem 0;
+      }
+      .btn-nuevo {
+        margin-top: 1.5rem;
+        padding: 11px 28px;
+        background: #1a1a1a;
+        color: #fff;
+        border: none;
+        border-radius: 10px;
+        font-size: 0.9rem;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .btn-nuevo:hover {
+        opacity: 0.85;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Marisqueta Web</h1>
+      <p>Pedidos online — Delivery</p>
+    </header>
+
+    <!-- PANTALLA: Pedido -->
+    <div id="pantalla-pedido">
+      <div class="layout">
+        <!-- Columna izquierda: productos -->
+        <div>
+          <p class="seccion-titulo">Elegí tus productos</p>
+          <div id="productos-grid"></div>
+        </div>
+
+        <!-- Columna derecha: carrito y datos -->
+        <div class="panel-lateral">
+          <!-- Resumen del carrito -->
+          <div class="card">
+            <p class="seccion-titulo">Tu pedido</p>
+            <div id="resumen-lista">
+              <p class="carrito-vacio">Todavía no agregaste productos</p>
+            </div>
+            <div class="total-fila">
+              <span>Total</span>
+              <span id="total-valor">$0</span>
+            </div>
+          </div>
+
+          <!-- Formulario de contacto -->
+          <div class="card">
+            <p class="seccion-titulo">Tus datos</p>
+            <div id="mensaje-error"></div>
+            <div class="campo">
+              <label>Nombre</label>
+              <input id="inp-nombre" type="text" placeholder="María García" />
+            </div>
+            <div class="campo">
+              <label
+                >Teléfono
+                <span style="font-weight: 400; color: #aaa"
+                  >(sin +54, con característica)</span
+                ></label
+              >
+              <div style="display: flex; align-items: center; gap: 8px">
+                <span
+                  style="font-size: 0.9rem; color: #666; white-space: nowrap"
+                  >+54</span
+                >
+                <input
+                  id="inp-telefono"
+                  type="tel"
+                  placeholder="11 3456 7890"
+                  maxlength="12"
+                  style="flex: 1"
+                  oninput="formatearTelefono(this)"
+                />
+              </div>
+              <p
+                id="tel-error"
+                style="
+                  display: none;
+                  font-size: 0.75rem;
+                  color: #c0392b;
+                  margin-top: 4px;
+                "
+              >
+                Ingresá característica + número (ej: 11 3456 7890)
+              </p>
+            </div>
+            <div class="campo">
+              <label>Dirección</label>
+              <input
+                id="inp-direccion"
+                type="text"
+                placeholder="Av. Corrientes 1234, piso 2"
+              />
+            </div>
+            <div class="campo">
+              <label>Horario de entrega</label>
+              <select id="inp-horario">
+                <option value="">— Elegí un horario —</option>
+                <option>Lunes a Viernes 09:00–10:00</option>
+                <option>Lunes a Viernes 10:00–11:00</option>
+                <option>Lunes a Viernes 11:00–12:00</option>
+                <option>Lunes a Viernes 12:00–13:00</option>
+                <option>Lunes a Viernes 13:00–14:00</option>
+                <option>Lunes a Viernes 14:00–15:00</option>
+                <option>Lunes a Viernes 15:00–16:00</option>
+              </select>
+            </div>
+            <div class="campo">
+              <label>Método de pago</label>
+              <div style="display: flex; gap: 10px; margin-top: 2px">
+                <label class="opcion-pago">
+                  <input type="radio" name="pago" value="Efectivo" checked />
+                  <span>💵 Efectivo</span>
+                </label>
+                <label class="opcion-pago">
+                  <input type="radio" name="pago" value="Transferencia" />
+                  <span>📲 Transferencia</span>
+                </label>
+              </div>
+            </div>
+            <div class="campo">
+              <label>Nota (opcional)</label>
+              <textarea
+                id="inp-nota"
+                placeholder="Sin frutilla, para el sábado a las 18 hs, etc."
+              ></textarea>
+            </div>
+
+            <button id="btn-confirmar" disabled onclick="confirmarPedido()">
+              Confirmar pedido
+            </button>
+            <p class="nota-envio">
+              Al confirmar se envía un email al local y se abre WhatsApp con el
+              resumen del pedido.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- PANTALLA: Confirmación -->
+    <div id="pantalla-confirm">
+      <div class="confirm-box">
+        <div class="confirm-icono">✓</div>
+        <h2>¡Pedido enviado!</h2>
+        <p>Gracias, <strong id="confirm-nombre"></strong>.</p>
+        <p>
+          El local recibió tu pedido y te va a contactar pronto para
+          confirmarlo.
+        </p>
+        <p class="confirm-id" id="confirm-id"></p>
+        <div id="confirm-advertencia"></div>
+        <button class="btn-nuevo" onclick="nuevoPedido()">
+          Hacer otro pedido
+        </button>
+      </div>
+    </div>
+  </body>
+</html>
